@@ -24,6 +24,7 @@ pub mod types;
 #[derive(Debug, Clone)]
 pub struct Client {
     client: reqwest::Client,
+    api_base: String,
 }
 
 /// Errors that can occur when creating a new Client.
@@ -52,12 +53,26 @@ pub enum StreamError {
 }
 
 impl Client {
+    const DEFAULT_API_BASE: &str = "https://api.openai.com";
+
     /// Creates a new Client with the given API key.
     ///
     /// # Errors
     /// - `CreateError::CouldNotCreateClient` if the HTTP Client could not be created.
     /// - `CreateError::InvalidApiKey` if the API key contains invalid header value characters.
     pub fn new(api_key: &str) -> Result<Self, CreateError> {
+        Self::with_api_base(api_key, Self::DEFAULT_API_BASE)
+    }
+
+    /// Creates a new Client with the given API key and custom API base URL.
+    ///
+    /// The `api_base` should be the base URL without a trailing path,
+    /// for example: `https://api.openai.com`.
+    ///
+    /// # Errors
+    /// - `CreateError::CouldNotCreateClient` if the HTTP Client could not be created.
+    /// - `CreateError::InvalidApiKey` if the API key contains invalid header value characters.
+    pub fn with_api_base(api_key: &str, api_base: &str) -> Result<Self, CreateError> {
         let client = Http::builder()
             .default_headers(HeaderMap::from_iter([(
                 header::AUTHORIZATION,
@@ -66,7 +81,10 @@ impl Client {
             )]))
             .build()?;
 
-        Ok(Self { client })
+
+        let api_base = api_base.trim_end_matches('/').to_owned();
+
+        Ok(Self { client, api_base })
     }
 
     /// Creates a new Client from the `OPENAI_API_KEY` environment variable.
@@ -75,10 +93,15 @@ impl Client {
     /// - `CreateError::CouldNotCreateClient` if the HTTP Client could not be created.
     /// - `CreateError::InvalidApiKey` if the API key contains invalid header value characters.
     /// - `CreateError::ApiKeyNotFound` if the `OPENAI_API_KEY` environment variable is not set or contains an equal sign or NUL (`'='` or `'\0'`).
+    ///
+    /// The API base URL can be configured via the optional `OPENAI_API_BASE` environment
+    /// variable. If not set, it defaults to `https://api.openai.com`.
     pub fn from_env() -> Result<Self, CreateError> {
         let api_key = env::var("OPENAI_API_KEY").map_err(|_| CreateError::ApiKeyNotFound)?;
+		let api_base =
+			env::var("OPENAI_API_BASE").unwrap_or_else(|_| Self::DEFAULT_API_BASE.to_owned());
 
-        Self::new(&api_key)
+		Self::with_api_base(&api_key, &api_base)
     }
 
     /// Creates a model response.
@@ -99,7 +122,7 @@ impl Client {
 
         let mut response = self
             .client
-            .post("https://api.openai.com/v1/responses")
+            .post(format!("{}/v1/responses", self.api_base))
             .json(&request)
             .send()
             .await?;
@@ -124,7 +147,7 @@ impl Client {
 
         let mut event_source = self
             .client
-            .post("https://api.openai.com/v1/responses")
+            .post(format!("{}/v1/responses", self.api_base))
             .json(&request)
             .eventsource()
             .unwrap_or_else(|_| unreachable!("Body is never a stream"));
@@ -168,7 +191,7 @@ impl Client {
     ) -> Result<Result<Response, Error>, reqwest::Error> {
         let mut response = self
             .client
-            .get(format!("https://api.openai.com/v1/responses/{response_id}"))
+            .get(format!("{}/v1/responses/{response_id}", self.api_base))
             .query(&json!({ "include": include }))
             .send()
             .await?;
@@ -187,7 +210,7 @@ impl Client {
     /// Errors if the request fails to send or has a non-200 status code.
     pub async fn delete(&self, response_id: &str) -> Result<(), reqwest::Error> {
         self.client
-            .delete(format!("https://api.openai.com/v1/responses/{response_id}"))
+            .delete(format!("{}/v1/responses/{response_id}", self.api_base))
             .send()
             .await?
             .error_for_status()?;
@@ -203,7 +226,8 @@ impl Client {
     pub async fn list_inputs(&self, response_id: &str) -> Result<InputItemList, reqwest::Error> {
         self.client
             .get(format!(
-                "https://api.openai.com/v1/responses/{response_id}/inputs"
+                "{}/v1/responses/{response_id}/inputs",
+                self.api_base
             ))
             .send()
             .await?
